@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { QRCodeCanvas } from "qrcode.react";
 
 const emptyForm = { kind: "lost", title: "", description: "", location: "", event_time: "", hidden_detail: "" };
@@ -23,7 +23,16 @@ export default function Home() {
     const data = await res.json();
     if (res.ok) setItems(data.items || []);
   };
-  useEffect(() => { refresh(); }, []);
+
+  useEffect(() => {
+    refresh();
+    // 若先前已輸入過密碼，自動從 sessionStorage 恢復
+    const savedPwd = sessionStorage.getItem("shiguang_admin_pwd");
+    if (savedPwd) {
+      setAdminPassword(savedPwd);
+      setAdminUnlocked(true);
+    }
+  }, []);
 
   const update = (key, value) => setForm(prev => ({ ...prev, [key]: value }));
   const handleImage = (file) => {
@@ -32,7 +41,7 @@ export default function Home() {
       setNotice("請使用 JPG、PNG 或 WEBP 圖片。"); return;
     }
     if (file.size > 3 * 1024 * 1024) {
-      setNotice("圖片請小於 6MB。"); return;
+      setNotice("圖片請小於 3MB。"); return;
     }
     const reader = new FileReader();
     reader.onload = () => { setImageData(String(reader.result)); setAnalysis(null); setNotice(""); };
@@ -71,14 +80,39 @@ export default function Home() {
     finally { setBusy(false); }
   };
 
+  const handleAdminUnlock = () => {
+    const trimmed = adminPassword.trim();
+    if (!trimmed) {
+      setNotice("請先輸入管理員密碼。");
+      return;
+    }
+    setAdminPassword(trimmed);
+    sessionStorage.setItem("shiguang_admin_pwd", trimmed);
+    setAdminUnlocked(true);
+    setNotice("已開啟管理介面，請確認密碼與 Vercel 環境變數 ADMIN_PASSWORD 一致。");
+  };
+
+  const handleAdminLogout = () => {
+    sessionStorage.removeItem("shiguang_admin_pwd");
+    setAdminPassword("");
+    setAdminUnlocked(false);
+    setNotice("已鎖定管理介面，請重新輸入密碼。");
+  };
+
   const updateStatus = async (id, status) => {
+    setNotice("更新狀態中…");
     const res = await fetch("/api/admin", {
       method: "PATCH", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, status, password: adminPassword })
+      body: JSON.stringify({ id, status, password: adminPassword.trim() })
     });
     const data = await res.json();
-    if (!res.ok) { setNotice(data.error || "更新失敗"); return; }
-    setNotice("審核狀態已更新。"); refresh();
+    if (!res.ok) {
+      setNotice(data.error || "更新失敗，請確認管理員密碼是否正確。");
+      await refresh();
+      return;
+    }
+    setNotice("審核狀態已成功更新！");
+    await refresh();
   };
 
   const publicUrl = typeof window !== "undefined" ? window.location.href.split("?")[0] : "https://your-site.vercel.app";
@@ -89,7 +123,7 @@ export default function Home() {
   return (
     <main className="shell">
       <header className="topbar">
-        <a className="brand" href="#" onClick={() => setTab("home")}><span className="brand-mark">拾</span><span>拾光 <b>AI</b><small>校園智慧失物招領</small></span></a>
+        <a className="brand" href="#" onClick={(e) => { e.preventDefault(); setTab("home"); }}><span className="brand-mark">拾</span><span>拾光 <b>AI</b><small>校園智慧失物招領</small></span></a>
         <nav><button onClick={() => setTab("home")}>首頁</button><button onClick={() => openForm("lost")}>遺失登記</button><button onClick={() => openForm("found")}>拾獲登記</button><button onClick={() => setTab("items")}>物品查詢</button><button onClick={() => setTab("admin")}>管理員</button></nav>
       </header>
 
@@ -135,16 +169,4 @@ export default function Home() {
         {items.length===0 && <div className="empty">目前還沒有登記資料，歡迎建立第一筆紀錄。</div>}
       </section>}
 
-      {tab === "admin" && <section className="content"><div className="section-title"><span className="eyebrow">ADMIN REVIEW</span><h2>管理員審核中心</h2><p>請使用部署時設定的管理員密碼登入。確認失主提供的隱藏特徵後，再更新歸還狀態。</p></div>
-        {!adminUnlocked ? <div className="admin-login"><input type="password" value={adminPassword} onChange={e=>setAdminPassword(e.target.value)} placeholder="管理員密碼"/><button className="primary" onClick={()=>{if(adminPassword){setAdminUnlocked(true);setNotice("已開啟管理介面，更新時仍會由伺服器驗證密碼。");}}}>進入管理介面</button></div> :
-        <div className="admin-list">{items.map(item=><div className="admin-row" key={item.id}><div><b>{item.title}</b><small>{item.kind==="lost"?"遺失":"拾獲"}・{item.location}・目前：{item.status}</small></div><select defaultValue={item.status} onChange={e=>updateStatus(item.id,e.target.value)}><option>待媒合</option><option>待認領確認</option><option>已歸還</option></select></div>)}</div>}
-        {notice && <p className="notice">{notice}</p>}
-      </section>}
-
-      <section className="quick-qr"><div><span className="eyebrow">SCAN TO OPEN</span><h3>手機掃描，立即使用拾光 AI</h3><p>網站正式部署後，此 QR Code 會自動使用目前公開網址。</p><button className="secondary" onClick={()=>setQrOpen(!qrOpen)}>{qrOpen?"收起 QR Code":"顯示本網站 QR Code"}</button></div>
-        {qrOpen && <div className="qr-card"><QRCodeCanvas value={publicUrl} size={160} level="H" includeMargin/><small>{publicUrl}</small></div>}
-      </section>
-      <footer><b>拾光 AI</b><span>讓每一份遺失，都有機會被找到。</span><small>AI 媒合僅提供候選線索，物品歸還須由管理員人工確認。</small></footer>
-    </main>
-  );
-}
+      {tab === "admin" && <section className="content"><div className="section-title"><span className="eyebrow">ADMIN REVIEW</span><h2>管理員審核中心</h2><p>請使用部署時設定的管理員密碼登入。確認失主提供的隱藏特徵後，
