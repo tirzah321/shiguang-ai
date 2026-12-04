@@ -23,7 +23,6 @@ function compressImageFile(file) {
       const img = new Image();
       img.onerror = () => reject(new Error("圖片格式不支援"));
       img.onload = () => {
-        // 1. 產生給 AI 辨識的高清壓縮圖（最長邊 960px）
         const maxAi = 960;
         const scaleAi = Math.min(1, maxAi / Math.max(img.width, img.height));
         const canvasAi = document.createElement("canvas");
@@ -32,7 +31,6 @@ function compressImageFile(file) {
         canvasAi.getContext("2d").drawImage(img, 0, 0, canvasAi.width, canvasAi.height);
         const aiDataUrl = canvasAi.toDataURL("image/jpeg", 0.82);
 
-        // 2. 產生給物品清單展示的輕量縮圖（最長邊 360px，約 25KB）
         const maxThumb = 360;
         const scaleThumb = Math.min(1, maxThumb / Math.max(img.width, img.height));
         const canvasThumb = document.createElement("canvas");
@@ -59,6 +57,7 @@ export default function Home() {
   const [notice, setNotice] = useState("");
   const [items, setItems] = useState([]);
   const [adminItems, setAdminItems] = useState([]);
+  const [pairedMatches, setPairedMatches] = useState([]);
   const [matches, setMatches] = useState([]);
   const [adminPassword, setAdminPassword] = useState("");
   const [adminUnlocked, setAdminUnlocked] = useState(false);
@@ -88,6 +87,7 @@ export default function Home() {
       return false;
     }
     setAdminItems(data.items || []);
+    setPairedMatches(data.paired_matches || []);
     return true;
   };
 
@@ -206,7 +206,7 @@ export default function Home() {
       setAdminPassword(trimmed);
       sessionStorage.setItem("shiguang_admin_pwd", trimmed);
       setAdminUnlocked(true);
-      setNotice("管理員驗證成功，已載入完整隱藏特徵與認領申請資料。");
+      setNotice("管理員驗證成功，已載入完整隱藏特徵與高相似度配對建議。");
     }
   };
 
@@ -214,12 +214,13 @@ export default function Home() {
     sessionStorage.removeItem("shiguang_admin_pwd");
     setAdminPassword("");
     setAdminItems([]);
+    setPairedMatches([]);
     setAdminUnlocked(false);
     setNotice("已鎖定管理介面。");
   };
 
   const updateStatus = async (id, status) => {
-    setNotice("更新狀態中…");
+    setNotice(status === "已歸還" ? "正在結案並自動刪除已歸還資料…" : "更新狀態中…");
     const res = await fetch("/api/admin", {
       method: "PATCH", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id, status, password: adminPassword.trim() })
@@ -229,9 +230,30 @@ export default function Home() {
       setNotice(data.error || "更新失敗，請確認管理員密碼是否正確。");
       return;
     }
-    setNotice("審核狀態已成功更新！");
+    setNotice(data.deleted ? "物品已完成歸還，系統已自動刪除該筆結案紀錄！" : "審核狀態已成功更新！");
     await fetchAdminItems(adminPassword.trim());
     await refresh();
+  };
+
+  // 配對框一鍵確認雙方歸還並同步刪除
+  const resolvePair = async (foundId, lostId) => {
+    setBusy(true);
+    setNotice("正在為雙方辦理歸還結案並自動清理紀錄…");
+    try {
+      await fetch("/api/admin", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: foundId, status: "已歸還", password: adminPassword.trim() })
+      });
+      await fetch("/api/admin", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: lostId, status: "已歸還", password: adminPassword.trim() })
+      });
+      setNotice("配對成功並完成物品交還！系統已自動刪除該組拾獲與遺失紀錄。");
+      await fetchAdminItems(adminPassword.trim());
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
   };
 
   const publicUrl = typeof window !== "undefined" ? window.location.href.split("?")[0] : "https://shiguang-ai-dusky.vercel.app";
@@ -265,10 +287,10 @@ export default function Home() {
         <div className="hero-panel"><div className="panel-head"><span>智慧媒合流程</span><span className="live-dot">系統服務</span></div>
           <div className="flow"><div className="flow-icon">⌕</div><div><b>上傳物品照片</b><small>支援手機即時拍照壓縮</small></div></div><div className="flow-line"/>
           <div className="flow"><div className="flow-icon">✳</div><div><b>AI 特徵辨識</b><small>類別・顏色・外觀自動預填</small></div></div><div className="flow-line"/>
-          <div className="flow"><div className="flow-icon">⇄</div><div><b>雙向智慧媒合</b><small>搜尋可能相符的紀錄</small></div></div><div className="flow-line"/>
-          <div className="flow"><div className="flow-icon">✓</div><div><b>隱藏特徵與審核</b><small>個資保護與管理員確認</small></div></div>
+          <div className="flow"><div className="flow-icon">⇄</div><div><b>雙向智慧媒合</b><small>高度相似物品自動配對框選</small></div></div><div className="flow-line"/>
+          <div className="flow"><div className="flow-icon">✓</div><div><b>隱藏特徵與結案</b><small>確認歸還後自動清理紀錄</small></div></div>
         </div>
-        <div className="hero-foot"><span>AI IMAGE RECOGNITION</span><span>·</span><span>BIDIRECTIONAL MATCHING</span><span>·</span><span>PRIVACY PROTECTION</span></div>
+        <div className="hero-foot"><span>AI IMAGE RECOGNITION</span><span>·</span><span>BIDIRECTIONAL MATCHING</span><span>·</span><span>AUTO ARCHIVE ON RETURN</span></div>
       </section>}
 
       {tab === "register" && <section className="content">
@@ -291,11 +313,11 @@ export default function Home() {
           </div>
           <button className="primary full" disabled={busy}>{busy?"處理中…":"送出登記並啟動雙向智慧媒合"}</button>
           {notice && <p className="notice">{notice}</p>}
-          {matches.length>0 && <div className="match-box"><b>可能符合的紀錄（AI 雙向媒合候選結果）</b>{matches.map(m=><div className="match-row" key={m.id}><span>{m.title}・{m.location}</span><b>{m.score}% 綜合吻合</b></div>)}<small>系統已同步建立通知紀錄。此分數為特徵與時地比對結果，仍須由管理員核對隱藏特徵確認。</small></div>}
+          {matches.length>0 && <div className="match-box"><b>可能符合的紀錄（AI 雙向媒合候選結果）</b>{matches.map(m=><div className="match-row" key={m.id}><span>{m.title}・{m.location}</span><b>{m.score}% 綜合吻合</b></div>)}<small>系統已同步通知管理員後台進行配對比對，確認歸還後將自動結案移除。</small></div>}
         </form>
       </section>}
 
-      {tab === "items" && <section className="content"><div className="section-title"><span className="eyebrow">LOST & FOUND BOARD</span><h2>物品查詢與認領</h2><p>查看目前登記的失物與拾獲物品。證件類與隱藏特徵均受隱私機制保護。</p></div>
+      {tab === "items" && <section className="content"><div className="section-title"><span className="eyebrow">LOST & FOUND BOARD</span><h2>物品查詢與認領</h2><p>查看目前尚未結案的失物與拾獲物品（已歸還物品系統會自動移除）。</p></div>
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "16px", alignItems: "center" }}>
           <button type="button" className={filterKind === "all" ? "primary" : "secondary"} onClick={() => setFilterKind("all")}>全部 ({items.length})</button>
           <button type="button" className={filterKind === "found" ? "primary" : "secondary"} onClick={() => setFilterKind("found")}>拾獲物 ({countFound})</button>
@@ -312,7 +334,7 @@ export default function Home() {
         {claimingItem && (
           <form className="form-card" onSubmit={submitClaim} style={{ marginBottom: "20px", border: "2px solid #1f6feb" }}>
             <b>提出認領申請：{claimingItem.title}（地點：{claimingItem.location}）</b>
-            <p style={{ fontSize: "14px", color: "#555", margin: "6px 0 12px" }}>為防止冒領，請說明物品「未公開的隱藏特徵」（例如內部物品、貼紙、證件字號或刮痕），送出後將由管理員審核。</p>
+            <p style={{ fontSize: "14px", color: "#555", margin: "6px 0 12px" }}>為防止冒領，請說明物品「未公開的隱藏特徵」，送出後將由管理員審核，確認歸還後系統將自動結案刪除。</p>
             <div className="field-grid">
               <label className="wide">隱藏特徵自述（必填）<input required value={claimDetail} onChange={e => setClaimDetail(e.target.value)} placeholder="請描述只有失主才知道的特徵細節"/></label>
               <label className="wide">認領人聯絡方式（必填）<input required value={claimContact} onChange={e => setClaimContact(e.target.value)} placeholder="請輸入學號、姓名或 Email 以便通知領取"/></label>
@@ -345,7 +367,7 @@ export default function Home() {
           {item.analysis?.cabinet_slot && <div className="item-meta">暫存櫃位：{item.analysis.cabinet_slot}</div>}
           <div className="item-meta">狀態：{item.status}</div>
           {item.analysis?.category && <div className="chips"><span>{item.analysis.category}</span><span>{item.analysis.color}</span></div>}
-          {item.kind === "found" && item.status !== "已歸還" && (
+          {item.kind === "found" && (
             <button
               type="button"
               className="secondary full"
@@ -359,7 +381,7 @@ export default function Home() {
         {filteredItems.length===0 && <div className="empty">目前沒有符合條件的登記資料。</div>}
       </section>}
 
-      {tab === "admin" && <section className="content"><div className="section-title"><span className="eyebrow">ADMIN REVIEW</span><h2>管理員審核中心</h2><p>核對拾獲者設定的「隱藏特徵」與認領者自述，確認無誤後更新歸還狀態。</p></div>
+      {tab === "admin" && <section className="content"><div className="section-title"><span className="eyebrow">ADMIN REVIEW</span><h2>管理員審核中心</h2><p>系統自動將高度相似的「拾獲物」與「遺失物」框選配對；切換為「已歸還」後將自動刪除結案資料。</p></div>
         {!adminUnlocked ? (
           <div className="admin-login">
             <input type="password" value={adminPassword} onChange={e=>setAdminPassword(e.target.value)} onKeyDown={e=>e.key==="Enter"&&handleAdminUnlock()} placeholder="管理員密碼"/>
@@ -367,10 +389,87 @@ export default function Home() {
           </div>
         ) : (
           <div>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-              <small>共 {adminItems.length} 筆管理紀錄（已解鎖完整照片與隱藏特徵檢視）</small>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+              <small>待處理紀錄：{adminItems.length} 筆（選擇「已歸還」將自動結案刪除）</small>
               <button type="button" className="secondary" onClick={handleAdminLogout}>鎖定管理介面</button>
             </div>
+
+            {/* 高度相似「拾獲物 ↔ 遺失物」自動配對框 */}
+            {pairedMatches.length > 0 && (
+              <div style={{ marginBottom: "24px" }}>
+                <div style={{ fontWeight: "bold", color: "#0a58ca", marginBottom: "10px", fontSize: "15px" }}>
+                  🔗 AI 智慧高度相似配對（已自動框選 {pairedMatches.length} 組可能相符紀錄）
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+                  {pairedMatches.map(pair => (
+                    <div
+                      key={pair.pair_id}
+                      style={{
+                        border: "2px solid #1f6feb",
+                        background: "#f4f8ff",
+                        borderRadius: "14px",
+                        padding: "16px"
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px", flexWrap: "wrap", gap: "8px" }}>
+                        <span style={{ background: "#1f6feb", color: "#fff", padding: "4px 10px", borderRadius: "99px", fontSize: "13px", fontWeight: "bold" }}>
+                          ✨ 綜合相似度 {pair.score}%・建議優先核對
+                        </span>
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={busy}
+                          onClick={() => resolvePair(pair.found.id, pair.lost.id)}
+                        >
+                          ✓ 確認為同一件・雙方歸還並自動刪除
+                        </button>
+                      </div>
+
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "12px" }}>
+                        {/* 左側：拾獲物 */}
+                        <div style={{ background: "#fff", padding: "12px", borderRadius: "10px", border: "1px solid #d0e1fd" }}>
+                          <span className="tag found">拾獲物</span>
+                          <div style={{ display: "flex", gap: "10px", marginTop: "8px", alignItems: "center" }}>
+                            {pair.found.analysis?.thumbnail && (
+                              <img src={pair.found.analysis.thumbnail} alt={pair.found.title} style={{ width: "52px", height: "52px", objectFit: "cover", borderRadius: "8px" }} />
+                            )}
+                            <div>
+                              <b>{pair.found.title}</b>
+                              <small style={{ display: "block", color: "#555" }}>地點：{pair.found.location}{pair.found.analysis?.cabinet_slot ? `・櫃位：${pair.found.analysis.cabinet_slot}` : ""}</small>
+                            </div>
+                          </div>
+                          <div style={{ fontSize: "13px", marginTop: "8px", color: "#333" }}>
+                            <div>描述：{pair.found.description || "無"}</div>
+                            <div style={{ color: "#b45309", marginTop: "4px" }}>🔒 拾獲隱藏特徵：{pair.found.hidden_detail || "未填寫"}</div>
+                          </div>
+                        </div>
+
+                        {/* 右側：遺失物 */}
+                        <div style={{ background: "#fff", padding: "12px", borderRadius: "10px", border: "1px solid #d0e1fd" }}>
+                          <span className="tag lost">遺失物</span>
+                          <div style={{ display: "flex", gap: "10px", marginTop: "8px", alignItems: "center" }}>
+                            {pair.lost.analysis?.thumbnail && (
+                              <img src={pair.lost.analysis.thumbnail} alt={pair.lost.title} style={{ width: "52px", height: "52px", objectFit: "cover", borderRadius: "8px" }} />
+                            )}
+                            <div>
+                              <b>{pair.lost.title}</b>
+                              <small style={{ display: "block", color: "#555" }}>地點：{pair.lost.location}{pair.lost.analysis?.contact_info ? `・失主聯絡：${pair.lost.analysis.contact_info}` : ""}</small>
+                            </div>
+                          </div>
+                          <div style={{ fontSize: "13px", marginTop: "8px", color: "#333" }}>
+                            <div>描述：{pair.lost.description || "無"}</div>
+                            <div style={{ color: "#0a58ca", marginTop: "4px" }}>🙋 失主隱藏特徵：{pair.lost.hidden_detail || "未填寫"}</div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 全部單筆管理列表 */}
+            <div style={{ fontWeight: "bold", marginBottom: "10px", fontSize: "15px" }}>📋 全部待處理登記明細</div>
             <div className="admin-list">
               {adminItems.map(item=>(
                 <div className="admin-row" key={item.id} style={{ flexDirection: "column", alignItems: "stretch", gap: "10px" }}>
@@ -391,7 +490,7 @@ export default function Home() {
                     <select value={item.status} onChange={e=>updateStatus(item.id,e.target.value)}>
                       <option value="待媒合">待媒合</option>
                       <option value="待認領確認">待認領確認</option>
-                      <option value="已歸還">已歸還</option>
+                      <option value="已歸還">已歸還（自動刪除結案）</option>
                     </select>
                   </div>
                   <div style={{ background: "#f6f8fa", padding: "10px 12px", borderRadius: "8px", fontSize: "13px", lineHeight: "1.6" }}>
