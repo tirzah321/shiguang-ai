@@ -2,14 +2,24 @@ import { getSupabase } from "@/lib/supabase";
 
 export const runtime = "nodejs";
 
-// 過濾掉機密資訊（隱藏特徵、聯絡方式、認領者驗證答案），不讓公開查詢看到
+// 判斷是否為包含個資的高敏感證件類
+function isSensitiveItem(item) {
+  const text = `${item.title || ""} ${item.analysis?.category || ""}`;
+  return /證|卡|身分|護照|駕照|健保|學生證|金融|信用/.test(text);
+}
+
+// 過濾掉機密資訊（隱藏特徵、聯絡方式、認領者驗證答案、證件類照片），不讓公開查詢看到
 function sanitizePublicItem(item) {
   if (!item) return item;
-  const { contact_info, claim_request, ...publicAnalysis } = item.analysis || {};
+  const { contact_info, claim_request, thumbnail, ...publicAnalysis } = item.analysis || {};
+  const sensitive = isSensitiveItem(item);
   return {
     ...item,
     analysis: {
       ...publicAnalysis,
+      // 非證件類才公開顯示縮圖；證件類自動遮罩保護隱私
+      thumbnail: sensitive ? "" : (thumbnail || ""),
+      is_sensitive: sensitive,
       has_claim: Boolean(claim_request?.claim_detail)
     }
   };
@@ -40,8 +50,14 @@ export async function POST(request) {
     }
 
     const db = getSupabase();
+    // 確保縮圖大小安全（限制在 180KB 以內）
+    const safeThumbnail = typeof body.thumbnail === "string" && body.thumbnail.startsWith("data:image/") && body.thumbnail.length < 250000
+      ? body.thumbnail
+      : "";
+
     const enrichedAnalysis = {
       ...(body.analysis || {}),
+      thumbnail: safeThumbnail,
       cabinet_slot: String(body.cabinet_slot || "").slice(0, 50),
       contact_info: String(body.contact_info || "").slice(0, 120)
     };
@@ -89,11 +105,9 @@ export async function POST(request) {
       ].join(" ").toLowerCase();
 
       let hits = terms.filter(term => haystack.includes(term)).length;
-      // 地點相同額外加權
       if (body.location && item.location && (item.location.includes(body.location) || body.location.includes(item.location))) {
         hits += 1.5;
       }
-      // 類別完全吻合額外加權
       if (body.analysis?.category && item.analysis?.category && body.analysis.category === item.analysis.category) {
         hits += 1.5;
       }
