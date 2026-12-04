@@ -14,10 +14,46 @@ const emptyForm = {
   contact_info: ""
 };
 
+// 前端自動壓縮圖片（支援手機直接拍高畫質原圖，同時產生 AI 辨識圖與清單小縮圖）
+function compressImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("圖片讀取失敗"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("圖片格式不支援"));
+      img.onload = () => {
+        // 1. 產生給 AI 辨識的高清壓縮圖（最長邊 960px）
+        const maxAi = 960;
+        const scaleAi = Math.min(1, maxAi / Math.max(img.width, img.height));
+        const canvasAi = document.createElement("canvas");
+        canvasAi.width = Math.round(img.width * scaleAi);
+        canvasAi.height = Math.round(img.height * scaleAi);
+        canvasAi.getContext("2d").drawImage(img, 0, 0, canvasAi.width, canvasAi.height);
+        const aiDataUrl = canvasAi.toDataURL("image/jpeg", 0.82);
+
+        // 2. 產生給物品清單展示的輕量縮圖（最長邊 360px，約 25KB）
+        const maxThumb = 360;
+        const scaleThumb = Math.min(1, maxThumb / Math.max(img.width, img.height));
+        const canvasThumb = document.createElement("canvas");
+        canvasThumb.width = Math.round(img.width * scaleThumb);
+        canvasThumb.height = Math.round(img.height * scaleThumb);
+        canvasThumb.getContext("2d").drawImage(img, 0, 0, canvasThumb.width, canvasThumb.height);
+        const thumbDataUrl = canvasThumb.toDataURL("image/jpeg", 0.68);
+
+        resolve({ aiDataUrl, thumbDataUrl });
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function Home() {
   const [tab, setTab] = useState("home");
   const [form, setForm] = useState(emptyForm);
   const [imageData, setImageData] = useState("");
+  const [thumbData, setThumbData] = useState("");
   const [analysis, setAnalysis] = useState(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -28,7 +64,6 @@ export default function Home() {
   const [adminUnlocked, setAdminUnlocked] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
 
-  // 物品查詢篩選與認領狀態
   const [filterKind, setFilterKind] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [claimingItem, setClaimingItem] = useState(null);
@@ -69,17 +104,23 @@ export default function Home() {
   }, []);
 
   const update = (key, value) => setForm(prev => ({ ...prev, [key]: value }));
-  const handleImage = (file) => {
+
+  const handleImage = async (file) => {
     if (!file) return;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-      setNotice("請使用 JPG、PNG 或 WEBP 圖片。"); return;
+    if (!file.type.startsWith("image/")) {
+      setNotice("請上傳圖片檔案（JPG、PNG、WEBP 或手機拍攝照片）。");
+      return;
     }
-    if (file.size > 3 * 1024 * 1024) {
-      setNotice("圖片請小於 3MB。"); return;
+    try {
+      setNotice("正在最佳化圖片大小…");
+      const { aiDataUrl, thumbDataUrl } = await compressImageFile(file);
+      setImageData(aiDataUrl);
+      setThumbData(thumbDataUrl);
+      setAnalysis(null);
+      setNotice("");
+    } catch (err) {
+      setNotice(err.message || "圖片處理失敗，請換一張照片試試。");
     }
-    const reader = new FileReader();
-    reader.onload = () => { setImageData(String(reader.result)); setAnalysis(null); setNotice(""); };
-    reader.readAsDataURL(file);
   };
 
   const analyze = async () => {
@@ -94,7 +135,6 @@ export default function Home() {
       if (!res.ok) throw new Error(data.error || "辨識失敗");
       setAnalysis(data.analysis);
 
-      // 自動將 AI 辨識結果帶入尚未填寫的欄位，減少使用者輸入負擔
       setForm(prev => ({
         ...prev,
         title: prev.title || `${data.analysis.color || ""}${data.analysis.category || ""}`.trim(),
@@ -110,7 +150,7 @@ export default function Home() {
     try {
       const res = await fetch("/api/items", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, analysis: analysis || {} })
+        body: JSON.stringify({ ...form, analysis: analysis || {}, thumbnail: thumbData })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "登記失敗");
@@ -120,7 +160,7 @@ export default function Home() {
           ? "登記成功！系統已比對出可能相符的紀錄並建立通知提醒，請查看下方候選清單。"
           : "登記成功！資料已存入資料庫，系統將持續為您進行雙向智慧媒合。"
       );
-      setForm(emptyForm); setImageData(""); setAnalysis(null); await refresh();
+      setForm(emptyForm); setImageData(""); setThumbData(""); setAnalysis(null); await refresh();
     } catch (e) { setNotice(e.message); }
     finally { setBusy(false); }
   };
@@ -195,7 +235,7 @@ export default function Home() {
   };
 
   const publicUrl = typeof window !== "undefined" ? window.location.href.split("?")[0] : "https://shiguang-ai-dusky.vercel.app";
-  const openForm = (kind) => { setForm({ ...emptyForm, kind }); setAnalysis(null); setImageData(""); setMatches([]); setNotice(""); setTab("register"); };
+  const openForm = (kind) => { setForm({ ...emptyForm, kind }); setAnalysis(null); setImageData(""); setThumbData(""); setMatches([]); setNotice(""); setTab("register"); };
   const countLost = items.filter(x => x.kind === "lost").length;
   const countFound = items.filter(x => x.kind === "found").length;
 
@@ -223,19 +263,19 @@ export default function Home() {
           <div className="stats"><div><b>{countLost}</b><span>遺失登記</span></div><div><b>{countFound}</b><span>拾獲登記</span></div><div><b>{items.length}</b><span>平台紀錄</span></div></div>
         </div>
         <div className="hero-panel"><div className="panel-head"><span>智慧媒合流程</span><span className="live-dot">系統服務</span></div>
-          <div className="flow"><div className="flow-icon">⌕</div><div><b>上傳物品照片</b><small>圖片與文字描述</small></div></div><div className="flow-line"/>
-          <div className="flow"><div className="flow-icon">✳</div><div><b>AI 特徵辨識</b><small>類別・顏色・外觀</small></div></div><div className="flow-line"/>
+          <div className="flow"><div className="flow-icon">⌕</div><div><b>上傳物品照片</b><small>支援手機即時拍照壓縮</small></div></div><div className="flow-line"/>
+          <div className="flow"><div className="flow-icon">✳</div><div><b>AI 特徵辨識</b><small>類別・顏色・外觀自動預填</small></div></div><div className="flow-line"/>
           <div className="flow"><div className="flow-icon">⇄</div><div><b>雙向智慧媒合</b><small>搜尋可能相符的紀錄</small></div></div><div className="flow-line"/>
-          <div className="flow"><div className="flow-icon">✓</div><div><b>隱藏特徵與審核</b><small>確認特徵後安排歸還</small></div></div>
+          <div className="flow"><div className="flow-icon">✓</div><div><b>隱藏特徵與審核</b><small>個資保護與管理員確認</small></div></div>
         </div>
-        <div className="hero-foot"><span>AI IMAGE RECOGNITION</span><span>·</span><span>BIDIRECTIONAL MATCHING</span><span>·</span><span>SAFE CLAIM VERIFICATION</span></div>
+        <div className="hero-foot"><span>AI IMAGE RECOGNITION</span><span>·</span><span>BIDIRECTIONAL MATCHING</span><span>·</span><span>PRIVACY PROTECTION</span></div>
       </section>}
 
       {tab === "register" && <section className="content">
         <div className="section-title"><span className="eyebrow">ITEM REGISTRATION</span><h2>{form.kind === "lost" ? "遺失物品登記" : "拾獲物品登記"}</h2><p>填寫基本資訊並上傳照片，AI 將自動辨識物品特徵並預填欄位。</p></div>
         <form className="form-card" onSubmit={submit}>
           <div className="kind-switch"><button type="button" className={form.kind==="lost"?"selected":""} onClick={()=>update("kind","lost")}>我遺失了物品</button><button type="button" className={form.kind==="found"?"selected":""} onClick={()=>update("kind","found")}>我拾獲了物品</button></div>
-          <label className="upload"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>handleImage(e.target.files?.[0])}/>{imageData ? <img src={imageData} alt="物品預覽"/> : <><span className="upload-icon">＋</span><b>上傳物品照片</b><small>支援 JPG、PNG、WEBP，最大 3MB（請勿拍攝證件敏感個資）</small></>}</label>
+          <label className="upload"><input type="file" accept="image/*" onChange={e=>handleImage(e.target.files?.[0])}/>{imageData ? <img src={imageData} alt="物品預覽"/> : <><span className="upload-icon">＋</span><b>上傳或拍攝物品照片</b><small>支援手機高畫質原圖自動壓縮（證件類將自動啟動隱私遮罩）</small></>}</label>
           <button type="button" className="secondary full" disabled={!imageData || busy} onClick={analyze}>{busy?"辨識中…":"✳ 使用 AI 辨識圖片（自動帶入特徵）"}</button>
           {analysis && <div className="analysis"><b>AI 辨識結果</b><div className="chips"><span>{analysis.category}</span><span>{analysis.color}</span></div><p>{analysis.appearance}</p><small>特徵：{(analysis.keywords||[]).join("、")}</small><small>{analysis.confidence_note}</small></div>}
           <div className="field-grid">
@@ -255,7 +295,7 @@ export default function Home() {
         </form>
       </section>}
 
-      {tab === "items" && <section className="content"><div className="section-title"><span className="eyebrow">LOST & FOUND BOARD</span><h2>物品查詢與認領</h2><p>查看目前登記的失物與拾獲物品。為保護隱私，不公開隱藏特徵。</p></div>
+      {tab === "items" && <section className="content"><div className="section-title"><span className="eyebrow">LOST & FOUND BOARD</span><h2>物品查詢與認領</h2><p>查看目前登記的失物與拾獲物品。證件類與隱藏特徵均受隱私機制保護。</p></div>
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "16px", alignItems: "center" }}>
           <button type="button" className={filterKind === "all" ? "primary" : "secondary"} onClick={() => setFilterKind("all")}>全部 ({items.length})</button>
           <button type="button" className={filterKind === "found" ? "primary" : "secondary"} onClick={() => setFilterKind("found")}>拾獲物 ({countFound})</button>
@@ -272,7 +312,7 @@ export default function Home() {
         {claimingItem && (
           <form className="form-card" onSubmit={submitClaim} style={{ marginBottom: "20px", border: "2px solid #1f6feb" }}>
             <b>提出認領申請：{claimingItem.title}（地點：{claimingItem.location}）</b>
-            <p style={{ fontSize: "14px", color: "#555", margin: "6px 0 12px" }}>為防止冒領，請說明物品「未公開的隱藏特徵」（例如內部物品、貼紙、刮痕），送出後將由管理員審核。</p>
+            <p style={{ fontSize: "14px", color: "#555", margin: "6px 0 12px" }}>為防止冒領，請說明物品「未公開的隱藏特徵」（例如內部物品、貼紙、證件字號或刮痕），送出後將由管理員審核。</p>
             <div className="field-grid">
               <label className="wide">隱藏特徵自述（必填）<input required value={claimDetail} onChange={e => setClaimDetail(e.target.value)} placeholder="請描述只有失主才知道的特徵細節"/></label>
               <label className="wide">認領人聯絡方式（必填）<input required value={claimContact} onChange={e => setClaimContact(e.target.value)} placeholder="請輸入學號、姓名或 Email 以便通知領取"/></label>
@@ -288,6 +328,17 @@ export default function Home() {
 
         <div className="item-grid">{filteredItems.map(item=><article className="item-card" key={item.id}>
           <span className={`tag ${item.kind}`}>{item.kind==="lost"?"遺失物":"拾獲物"}</span>
+          {item.analysis?.thumbnail ? (
+            <img
+              src={item.analysis.thumbnail}
+              alt={item.title}
+              style={{ width: "100%", height: "150px", objectFit: "cover", borderRadius: "10px", margin: "10px 0 6px" }}
+            />
+          ) : item.analysis?.is_sensitive ? (
+            <div style={{ background: "#f0f4f8", color: "#4a5568", padding: "14px", borderRadius: "10px", margin: "10px 0 6px", fontSize: "13px", textAlign: "center" }}>
+              🛡️ 證件／個資敏感物品・已自動啟動照片隱私遮罩
+            </div>
+          ) : null}
           <h3>{item.title}</h3>
           <p>{item.description || item.analysis?.appearance || "尚無補充描述"}</p>
           <div className="item-meta">地點：{item.location}</div>
@@ -317,20 +368,25 @@ export default function Home() {
         ) : (
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-              <small>共 {adminItems.length} 筆管理紀錄（已解鎖隱藏特徵檢視）</small>
+              <small>共 {adminItems.length} 筆管理紀錄（已解鎖完整照片與隱藏特徵檢視）</small>
               <button type="button" className="secondary" onClick={handleAdminLogout}>鎖定管理介面</button>
             </div>
             <div className="admin-list">
               {adminItems.map(item=>(
                 <div className="admin-row" key={item.id} style={{ flexDirection: "column", alignItems: "stretch", gap: "10px" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-                    <div>
-                      <b>{item.title}</b>
-                      <small style={{ display: "block" }}>
-                        {item.kind==="lost"?"遺失":"拾獲"}・地點：{item.location}
-                        {item.analysis?.cabinet_slot ? `・櫃位：${item.analysis.cabinet_slot}` : ""}
-                        {item.analysis?.contact_info ? `・聯絡：${item.analysis.contact_info}` : ""}
-                      </small>
+                    <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                      {item.analysis?.thumbnail && (
+                        <img src={item.analysis.thumbnail} alt={item.title} style={{ width: "56px", height: "56px", objectFit: "cover", borderRadius: "8px" }} />
+                      )}
+                      <div>
+                        <b>{item.title}</b>
+                        <small style={{ display: "block" }}>
+                          {item.kind==="lost"?"遺失":"拾獲"}・地點：{item.location}
+                          {item.analysis?.cabinet_slot ? `・櫃位：${item.analysis.cabinet_slot}` : ""}
+                          {item.analysis?.contact_info ? `・聯絡：${item.analysis.contact_info}` : ""}
+                        </small>
+                      </div>
                     </div>
                     <select value={item.status} onChange={e=>updateStatus(item.id,e.target.value)}>
                       <option value="待媒合">待媒合</option>
