@@ -26,7 +26,6 @@ export default function Home() {
 
   useEffect(() => {
     refresh();
-    // 若先前已輸入過密碼，自動從 sessionStorage 恢復
     const savedPwd = sessionStorage.getItem("shiguang_admin_pwd");
     if (savedPwd) {
       setAdminPassword(savedPwd);
@@ -89,7 +88,7 @@ export default function Home() {
     setAdminPassword(trimmed);
     sessionStorage.setItem("shiguang_admin_pwd", trimmed);
     setAdminUnlocked(true);
-    setNotice("已開啟管理介面，請確認密碼與 Vercel 環境變數 ADMIN_PASSWORD 一致。");
+    setNotice("已開啟管理介面。");
   };
 
   const handleAdminLogout = () => {
@@ -169,4 +168,41 @@ export default function Home() {
         {items.length===0 && <div className="empty">目前還沒有登記資料，歡迎建立第一筆紀錄。</div>}
       </section>}
 
-      {tab === "admin" && <section className="content"><div className="section-title"><span className="eyebrow">ADMIN REVIEW</span><h2>管理員審核中心</h2><p>請使用部署時設定的管理員密碼登入。確認失主提供的隱藏特徵後，
+      {tab === "admin" && <section className="content"><div className="section-title"><span className="eyebrow">ADMIN REVIEW</span><h2>管理員審核中心</h2><p>請使用部署時設定的管理員密碼登入。確認失主提供的隱藏特徵後，再更新歸還狀態。</p></div>
+        {!adminUnlocked ? (
+          <div className="admin-login">
+            <input type="password" value={adminPassword} onChange={e=>setAdminPassword(e.target.value)} onKeyDown={e=>e.key==="Enter"&&handleAdminUnlock()} placeholder="管理員密碼"/>
+            <button className="primary" onClick={handleAdminUnlock}>進入管理介面</button>
+          </div>
+        ) : (
+          <div>
+            <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "12px" }}>
+              <button type="button" className="secondary" onClick={handleAdminLogout}>重新輸入密碼 / 鎖定</button>
+            </div>
+            <div className="admin-list">
+              {items.map(item=>(
+                <div className="admin-row" key={item.id}>
+                  <div>
+                    <b>{item.title}</b>
+                    <small>{item.kind==="lost"?"遺失":"拾獲"}・{item.location}・目前：{item.status}</small>
+                  </div>
+                  <select value={item.status} onChange={e=>updateStatus(item.id,e.target.value)}>
+                    <option value="待媒合">待媒合</option>
+                    <option value="待認領確認">待認領確認</option>
+                    <option value="已歸還">已歸還</option>
+                  </select>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {notice && <p className="notice">{notice}</p>}
+      </section>}
+
+      <section className="quick-qr"><div><span className="eyebrow">SCAN TO OPEN</span><h3>手機掃描，立即使用拾光 AI</h3><p>網站正式部署後，此 QR Code 會自動使用目前公開網址。</p><button className="secondary" onClick={()=>setQrOpen(!qrOpen)}>{qrOpen?"收起 QR Code":"顯示本網站 QR Code"}</button></div>
+        {qrOpen && <div className="qr-card"><QRCodeCanvas value={publicUrl} size={160} level="H" includeMargin/><small>{publicUrl}</small></div>}
+      </section>
+      <footer><b>拾光 AI</b><span>讓每一份遺失，都有機會被找到。</span><small>AI 媒合僅提供候選線索，物品歸還須由管理員人工確認。</small></footer>
+    </main>
+  );
+}
