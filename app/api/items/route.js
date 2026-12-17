@@ -1,4 +1,5 @@
 import { getSupabase } from "@/lib/supabase";
+import { computePairScore } from "@/lib/matching";
 
 export const runtime = "nodejs";
 
@@ -11,16 +12,29 @@ function isSensitiveItem(item) {
 // 過濾掉機密資訊（隱藏特徵、聯絡方式、認領者驗證答案、證件類照片），不讓公開查詢看到
 function sanitizePublicItem(item) {
   if (!item) return item;
-  const { contact_info, claim_request, thumbnail, ...publicAnalysis } = item.analysis || {};
-  const sensitive = isSensitiveItem(item);
+  const {
+    contact_info,
+    claim_request,
+    thumbnail,
+    hidden_detail: _hiddenDetail,
+    ...restItem
+  } = item;
+  const {
+    contact_info: _analysisContact,
+    claim_request: _analysisClaim,
+    thumbnail: _analysisThumb,
+    ...publicAnalysis
+  } = restItem.analysis || {};
+  const sensitive = isSensitiveItem(restItem);
+
   return {
-    ...item,
+    ...restItem,
     analysis: {
       ...publicAnalysis,
       // 非證件類才公開顯示縮圖；證件類自動遮罩保護隱私
-      thumbnail: sensitive ? "" : (thumbnail || ""),
+      thumbnail: sensitive ? "" : (_analysisThumb || ""),
       is_sensitive: sensitive,
-      has_claim: Boolean(claim_request?.claim_detail)
+      has_claim: Boolean(_analysisClaim?.claim_detail)
     }
   };
 }
@@ -28,9 +42,11 @@ function sanitizePublicItem(item) {
 export async function GET() {
   try {
     const db = getSupabase();
-    const { data, error } = await db.from("lost_found_items")
+    const { data, error } = await db
+      .from("lost_found_items")
       .select("id,kind,title,description,location,event_time,analysis,status,created_at")
-      .order("created_at", { ascending: false }).limit(100);
+      .order("created_at", { ascending: false })
+      .limit(100);
     if (error) throw error;
     return Response.json({ items: (data || []).map(sanitizePublicItem) });
   } catch (error) {
@@ -43,7 +59,12 @@ export async function POST(request) {
     const body = await request.json();
     const required = ["kind", "title", "location"];
     for (const field of required) {
-      if (!body[field]) return Response.json({ error: `請填寫${field === "kind" ? "登記類型" : field === "title" ? "物品名稱" : "地點"}。` }, { status: 400 });
+      if (!body[field]) {
+        return Response.json(
+          { error: `請填寫${field === "kind" ? "登記類型" : field === "title" ? "物品名稱" : "地點"}。` },
+          { status: 400 }
+        );
+      }
     }
     if (!["lost", "found"].includes(body.kind)) {
       return Response.json({ error: "登記類型不正確。" }, { status: 400 });
@@ -51,9 +72,12 @@ export async function POST(request) {
 
     const db = getSupabase();
     // 確保縮圖大小安全（限制在 180KB 以內）
-    const safeThumbnail = typeof body.thumbnail === "string" && body.thumbnail.startsWith("data:image/") && body.thumbnail.length < 250000
-      ? body.thumbnail
-      : "";
+    const safeThumbnail =
+      typeof body.thumbnail === "string" &&
+      body.thumbnail.startsWith("data:image/") &&
+      body.thumbnail.length < 250000
+        ? body.thumbnail
+        : "";
 
     const enrichedAnalysis = {
       ...(body.analysis || {}),
@@ -73,51 +97,37 @@ export async function POST(request) {
       status: "待媒合"
     };
 
-    const { data, error } = await db.from("lost_found_items").insert(row)
-      .select("id,kind,title,description,location,event_time,analysis,status,created_at").single();
+    // 寫入時保留完整 row（含 hidden_detail）供後續算分，回傳時再 sanitizePublicItem
+    const { data, error } = await db
+      .from("lost_found_items")
+      .insert(row)
+      .select("id,kind,title,description,location,event_time,analysis,hidden_detail,status,created_at")
+      .single();
     if (error) throw error;
 
-    // 雙向智慧媒合（加權比對：類別、顏色、外觀語意關鍵字、地點與時間）
+    // 雙向智慧媒合：使用與後台相同的 computePairScore 計算綜合相似度
     const opposite = body.kind === "lost" ? "found" : "lost";
-    const { data: candidates } = await db.from("lost_found_items")
-      .select("id,kind,title,description,location,event_time,analysis,status,created_at")
+    const { data: candidates } = await db
+      .from("lost_found_items")
+      .select("id,kind,title,description,location,event_time,analysis,hidden_detail,status,created_at")
       .eq("kind", opposite)
       .neq("status", "已歸還")
       .limit(100);
 
-    const terms = [
-      String(body.title).toLowerCase(),
-      String(body.description || "").toLowerCase(),
-      String(body.analysis?.category || "").toLowerCase(),
-      String(body.analysis?.color || "").toLowerCase(),
-      ...(body.analysis?.keywords || []).map(x => String(x).toLowerCase())
-    ].filter(t => t && t.length > 1);
+    const matches = (candidates || [])
+      .map(candidate => {
+        const foundItem = data.kind === "found" ? data : candidate;
+        const lostItem = data.kind === "lost" ? data : candidate;
+        const score = computePairScore(foundItem, lostItem);
 
-    const matches = (candidates || []).map(item => {
-      const haystack = [
-        item.title,
-        item.description,
-        item.location,
-        item.analysis?.category,
-        item.analysis?.color,
-        item.analysis?.appearance,
-        ...(item.analysis?.keywords || [])
-      ].join(" ").toLowerCase();
-
-      let hits = terms.filter(term => haystack.includes(term)).length;
-      if (body.location && item.location && (item.location.includes(body.location) || body.location.includes(item.location))) {
-        hits += 1.5;
-      }
-      if (body.analysis?.category && item.analysis?.category && body.analysis.category === item.analysis.category) {
-        hits += 1.5;
-      }
-
-      const rawScore = Math.round((hits / Math.max(terms.length + 1, 1)) * 100);
-      return {
-        ...sanitizePublicItem(item),
-        score: Math.min(98, Math.max(rawScore, hits > 0 ? 35 : 0))
-      };
-    }).filter(item => item.score > 0).sort((a, b) => b.score - a.score).slice(0, 5);
+        return {
+          ...sanitizePublicItem(candidate),
+          score
+        };
+      })
+      .filter(item => item.score >= 50)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 5);
 
     return Response.json({ item: sanitizePublicItem(data), matches }, { status: 201 });
   } catch (error) {
@@ -130,12 +140,18 @@ export async function PATCH(request) {
   try {
     const { id, claim_detail, claim_contact } = await request.json();
     if (!id || !claim_detail?.trim() || !claim_contact?.trim()) {
-      return Response.json({ error: "請完整填寫「隱藏特徵說明」與「聯絡方式」以供管理員核對。" }, { status: 400 });
+      return Response.json(
+        { error: "請完整填寫「隱藏特徵說明」與「聯絡方式」以供管理員核對。" },
+        { status: 400 }
+      );
     }
 
     const db = getSupabase();
-    const { data: existing, error: fetchErr } = await db.from("lost_found_items")
-      .select("id,analysis,status").eq("id", id).single();
+    const { data: existing, error: fetchErr } = await db
+      .from("lost_found_items")
+      .select("id,analysis,status")
+      .eq("id", id)
+      .single();
     if (fetchErr || !existing) {
       return Response.json({ error: "找不到該筆物品紀錄。" }, { status: 404 });
     }
@@ -149,10 +165,12 @@ export async function PATCH(request) {
       }
     };
 
-    const { data, error } = await db.from("lost_found_items")
+    const { data, error } = await db
+      .from("lost_found_items")
       .update({ status: "待認領確認", analysis: updatedAnalysis })
       .eq("id", id)
-      .select("id,kind,title,description,location,event_time,analysis,status,created_at").single();
+      .select("id,kind,title,description,location,event_time,analysis,status,created_at")
+      .single();
     if (error) throw error;
 
     return Response.json({ item: sanitizePublicItem(data) });
