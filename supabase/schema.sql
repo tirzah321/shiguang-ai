@@ -1,21 +1,24 @@
--- 拾光 AI 資料表
--- 請在 Supabase Dashboard > SQL Editor 執行。
-create extension if not exists pgcrypto;
+-- 1. 常用查詢與雙向媒合索引
+create index if not exists idx_lost_found_items_kind_status_created
+  on public.lost_found_items (kind, status, created_at desc);
 
-create table if not exists public.lost_found_items (
-  id uuid primary key default gen_random_uuid(),
-  kind text not null check (kind in ('lost','found')),
-  title text not null,
-  description text default '',
-  location text not null,
-  event_time timestamptz,
-  analysis jsonb not null default '{}'::jsonb,
-  hidden_detail text default '',
-  status text not null default '待媒合'
-    check (status in ('待媒合','待認領確認','已歸還')),
-  created_at timestamptz not null default now()
-);
+-- 2. analysis JSONB 索引（加速類別/標籤檢索）
+create index if not exists idx_lost_found_items_analysis_gin
+  on public.lost_found_items using gin (analysis);
 
--- 此範例只透過 Next.js 伺服器端 service role 存取資料表。
--- 不要把 service role key 放進瀏覽器或公開程式碼。
-alter table public.lost_found_items enable row level security;
+-- 3. 自動維護 updated_at（非破壞性擴充）
+alter table public.lost_found_items
+  add column if not exists updated_at timestamptz not null default now();
+
+create or replace function public.set_updated_at()
+returns trigger as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$ language plpgsql;
+
+drop trigger if exists trg_lost_found_items_updated_at on public.lost_found_items;
+create trigger trg_lost_found_items_updated_at
+  before update on public.lost_found_items
+  for each row execute function public.set_updated_at();
