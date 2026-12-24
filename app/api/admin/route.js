@@ -1,38 +1,50 @@
+import crypto from "crypto";
 import { getSupabase } from "@/lib/supabase";
-import { computePairScore } from "@/lib/matching";
+import { computePairBreakdown } from "@/lib/matching";
 
 export const runtime = "nodejs";
 
-// 管理員登入並讀取完整資料＋自動找出高度相似的「拾獲物 ↔ 遺失物」配對組合
+function verifyAdminPassword(inputPassword) {
+  const expected = process.env.ADMIN_PASSWORD || "";
+  const actual = String(inputPassword || "");
+  if (!expected || !actual) return false;
+  const a = Buffer.from(actual);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 export async function POST(request) {
   try {
     const { password } = await request.json();
-    if (!process.env.ADMIN_PASSWORD || password !== process.env.ADMIN_PASSWORD) {
+    if (!verifyAdminPassword(password)) {
       return Response.json({ error: "管理員密碼錯誤。" }, { status: 401 });
     }
+
     const db = getSupabase();
     const { data, error } = await db
       .from("lost_found_items")
       .select("id,kind,title,description,location,event_time,analysis,hidden_detail,status,created_at")
       .order("created_at", { ascending: false })
-      .limit(100);
+      .limit(200);
     if (error) throw error;
 
     const allItems = data || [];
-    const foundItems = allItems.filter((x) => x.kind === "found");
-    const lostItems = allItems.filter((x) => x.kind === "lost");
+    const activeItems = allItems.filter((x) => x.status !== "已歸還");
+    const foundItems = activeItems.filter((x) => x.kind === "found");
+    const lostItems = activeItems.filter((x) => x.kind === "lost");
 
-    // 找出相似度 >= 50% 的配對組合，依分數由高到低排序
     const pairedMatches = [];
     for (const fItem of foundItems) {
       for (const lItem of lostItems) {
-        const score = computePairScore(fItem, lItem);
+        const { score, breakdown } = computePairBreakdown(fItem, lItem);
         if (score >= 50) {
           pairedMatches.push({
             pair_id: `${fItem.id}_${lItem.id}`,
             score,
+            breakdown,
             found: fItem,
-            lost: lItem,
+            lost: lItem
           });
         }
       }
@@ -48,7 +60,7 @@ export async function POST(request) {
 export async function PATCH(request) {
   try {
     const { password, id, status } = await request.json();
-    if (!process.env.ADMIN_PASSWORD || password !== process.env.ADMIN_PASSWORD) {
+    if (!verifyAdminPassword(password)) {
       return Response.json({ error: "管理員密碼錯誤。" }, { status: 401 });
     }
     if (!id || !["待媒合", "待認領確認", "已歸還"].includes(status)) {
@@ -57,7 +69,6 @@ export async function PATCH(request) {
 
     const db = getSupabase();
 
-    // 若狀態變更為「已歸還」，自動從資料庫刪除結案紀錄
     if (status === "已歸還") {
       const { error: delError } = await db
         .from("lost_found_items")
