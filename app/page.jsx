@@ -298,3 +298,47 @@ export default function Home() {
     } catch (err) {
       setNotice(err.message);
       await fetchAdminItems(adminPassword.trim());
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const publicUrl = typeof window !== "undefined" ? window.location.href.split("?")[0] : "https://shiguang-ai-dusky.vercel.app";
+  const openForm = (kind) => { setForm({ ...emptyForm, kind }); setAnalysis(null); setImageData(""); setThumbData(""); setMatches([]); setNotice(""); setTab("register"); };
+  const countLost = items.filter(x => x.kind === "lost").length;
+  const countFound = items.filter(x => x.kind === "found").length;
+  const visiblePairs = pairedMatches.filter(p => !dismissedPairs.includes(p.pair_id));
+
+  const filteredItems = items.filter(item => {
+    if (filterKind !== "all" && item.kind !== filterKind) return false;
+    if (filterCategory !== "all" && (item.analysis?.category || "") !== filterCategory) return false;
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase();
+    return [item.title, item.description, item.location, item.analysis?.category, item.analysis?.color, ...(item.analysis?.keywords || [])]
+      .join(" ").toLowerCase().includes(q);
+  });
+
+  const adminClaimCount = adminItems.filter(x => x.status === "待認領確認" || x.analysis?.claim_request).length;
+
+  return (
+    <main className="shell">
+      <header className="topbar">
+        <a className="brand" href="#" onClick={(e) => { e.preventDefault(); setTab("home"); }}><span className="brand-mark">拾</span><span>拾光 <b>AI</b><small>校園智慧失物招領</small></span></a>
+        <nav><button onClick={() => setTab("home")}>首頁</button><button onClick={() => openForm("lost")}>遺失登記</button><button onClick={() => openForm("found")}>拾獲登記</button><button onClick={() => setTab("items")}>物品查詢</button><button onClick={() => { setTab("admin"); if (adminUnlocked) fetchAdminItems(adminPassword); }}>管理員</button></nav>
+      </header>
+
+      {tab === "home" && <section className="hero">
+        <div className="hero-copy">
+          <span className="eyebrow">CAMPUS SMART LOST & FOUND</span>
+          <h1>讓每一份遺失，<br/><em>都有機會被找到。</em></h1>
+          <p>結合 AI 圖片辨識、文字語意分析與雙向媒合，讓校園失物招領更快速、更便利，也更安心。</p>
+          <div className="actions"><button className="primary" onClick={() => openForm("lost")}>我要登記遺失物</button><button className="secondary" onClick={() => openForm("found")}>我要登記拾獲物</button></div>
+          <div className="stats"><div><b>{countLost}</b><span>遺失登記</span></div><div><b>{countFound}</b><span>拾獲登記</span></div><div><b>{items.length}</b><span>平台紀錄</span></div></div>
+        </div>
+        <div className="hero-panel"><div className="panel-head"><span>智慧媒合流程</span><span className="live-dot">系統服務</span></div>
+          <div className="flow"><div className="flow-icon">⌕</div><div><b>上傳物品照片</b><small>支援手機即時拍照壓縮</small></div></div><div className="flow-line"/>
+          <div className="flow"><div className="flow-icon">✳</div><div><b>AI 特徵辨識</b><small>類別・顏色・外觀自動預填</small></div></div><div className="flow-line"/>
+          <div className="flow"><div className="flow-icon">⇄</div><div><b>雙向智慧媒合</b><small>高度相似物品自動配對框選</small></div></div><div className="flow-line"/>
+          <div className="flow"><div className="flow-icon">✓</div><div><b>隱藏特徵與結案</b><small>確認歸還後自動清理紀錄</small></div></div>
+        </div>
